@@ -9,11 +9,17 @@ import subprocess
 import tempfile
 
 SERVER = ["-y", "@softeria/ms-365-mcp-server@0.158.0", "--org-mode"]
+# ровно то, что читает collect.py: READ_ONLY снимает всё, кроме чтения (GET и поиск), ENABLED_TOOLS оставляет только эти
+# инструменты — с вашим входом в Microsoft 365 сервер ничего не пишет и не шлёт. Окружением, не флагами: на Windows npx —
+# это npx.cmd, и cmd.exe съел бы ^ и | регулярного выражения
+TOOLS = ("get-current-user", "list-chats", "list-chat-messages", "list-joined-teams", "list-team-channels",
+         "list-channel-messages", "search-query")
+LIMITS = {"READ_ONLY": "true", "ENABLED_TOOLS": "^(%s)$" % "|".join(TOOLS)}
 
 
 def node_env():
     """PATH с node: под launchd его часто нет (fnm, nvm, keg-only Homebrew) — ищем сами."""
-    env = dict(os.environ)
+    env = {**os.environ, **LIMITS}
     if not shutil.which("node", path=env.get("PATH")):
         for pat in ("/opt/homebrew/Cellar/node@*/*/bin", "/opt/homebrew/bin", "/usr/local/bin",
                     os.path.expanduser("~/.local/share/fnm/aliases/default/bin"),
@@ -63,6 +69,12 @@ class Mcp:
         return json.loads(text)
 
     def close(self):
+        if os.name == "nt":   # npx.cmd → cmd → node: kill закрыл бы только npx, сервер остался бы сиротой
+            try:   # свой stdin: у плагина под hub-up его нет, и Popen падал OSError [WinError 6] в ветке ошибки main()
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(self.p.pid)], capture_output=True,
+                               stdin=subprocess.DEVNULL, timeout=30)
+            except (OSError, subprocess.SubprocessError):
+                pass   # дерево не сняли: ниже хотя бы сам npx
         self.p.kill()
         self.p.wait()
         self.err.close()
